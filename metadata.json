@@ -1,0 +1,6 @@
+{
+  "name": "پالایشگاه نفت آفتاب — دوقلوی دیجیتال سه‌بعدی",
+  "description": "شبیه‌سازی تعاملی سه‌بعدی پالایشگاه نفت آفتاب با ۸ مجتمع فرآیندی، تردد پرسنل فعال، تور گردشگری هوشمند و نمای شیفت شب.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
