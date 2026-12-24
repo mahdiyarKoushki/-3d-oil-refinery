@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import type { RefineryMaterials } from '../../materials';
 import {
+  createCentrifugalPumpSkid,
+  createContactAoDecal,
   createFlangedColumn,
   createHeatExchangerBank,
   createIndustrialPipe,
+  createSafetyLadder,
+  createValveAssembly,
   enableShadows,
 } from '../commonParts';
 
@@ -93,6 +97,14 @@ export function buildFccUnit(mats: RefineryMaterials): THREE.Group {
     }
   }
 
+  towerFrame.add(createContactAoDecal(mats, fw * 0.72, fd * 0.75, 0.015));
+
+  // External vertical caged safety ladder climbing all 3 converter decks
+  const fccLadder = createSafetyLadder(mats, fh + 1.1, true);
+  fccLadder.position.set(fw * 0.5 + 0.25, 0, fd * 0.35);
+  fccLadder.rotation.y = Math.PI / 2;
+  towerFrame.add(fccLadder);
+
   towerFrame.position.set(-58, padY, -56);
   unit.add(towerFrame);
 
@@ -148,7 +160,7 @@ export function buildFccUnit(mats: RefineryMaterials): THREE.Group {
     )
   );
 
-  // Spent & Regenerated Catalyst Standpipe U-Bends
+  // Spent & Regenerated Catalyst Standpipe U-Bends + expansion bellows & slide valves
   unit.add(
     createIndustrialPipe(
       [
@@ -162,6 +174,25 @@ export function buildFccUnit(mats: RefineryMaterials): THREE.Group {
       mats.structuralDark
     )
   );
+  const slideValve = createValveAssembly(mats, 0.56, mats.safetyYellow);
+  slideValve.position.set(-58, padY + 4.2, -56);
+  unit.add(slideValve);
+  for (const bx of [-62.5, -53.5]) {
+    const bellows = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.76, 0.76, 0.9, 16),
+      mats.cladMetal
+    );
+    bellows.position.set(bx, padY + 6.8, -56);
+    unit.add(bellows);
+  }
+
+  // Wet-gas slurry pump skids along south walkway
+  for (const px of [-68, -64, -56, -52]) {
+    const p = createCentrifugalPumpSkid(mats);
+    p.position.set(px, padY, -19.5);
+    p.rotation.y = Math.PI / 2;
+    unit.add(p);
+  }
 
   // Reactor overhead vapor line to Main Fractionator T-201
   unit.add(

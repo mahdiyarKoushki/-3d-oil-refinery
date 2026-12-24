@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import type { RefineryMaterials } from '../../materials';
 import {
+  createCentrifugalPumpSkid,
+  createContactAoDecal,
+  createFinFanBank,
   createFlangedColumn,
   createIndustrialPipe,
+  createValveAssembly,
   enableShadows,
 } from '../commonParts';
 
@@ -32,7 +36,7 @@ export function buildAlkylationUnit(mats: RefineryMaterials): {
   isostripper.position.set(74, padY, -54);
   unit.add(isostripper);
 
-  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), mats.beaconRed);
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), mats.beaconRed);
   beacon.position.set(74, padY + 37.6, -54);
   unit.add(beacon);
 
@@ -55,6 +59,7 @@ export function buildAlkylationUnit(mats: RefineryMaterials): {
     totalHeight: 20.0,
     platformElevations: [9.0, 18.0],
     withHelicalStairs: false,
+    withLadder: true,
     shellMaterial: mats.cladDark,
   });
   depropCol.position.set(100, padY, -54);
@@ -63,22 +68,35 @@ export function buildAlkylationUnit(mats: RefineryMaterials): {
   // 4. Three Horizontal Acid Settler & Contactor Vessels (V-701..703) along North bay (Z = -78)
   for (const vx of [72, 86, 100]) {
     const vesselGroup = new THREE.Group();
-    const cylGeo = new THREE.CylinderGeometry(1.2, 1.2, 11.0, 20);
+    vesselGroup.add(createContactAoDecal(mats, 6.8, 2.8, 0.015));
+
+    const cylGeo = new THREE.CylinderGeometry(1.2, 1.2, 11.0, 22);
     cylGeo.rotateZ(Math.PI / 2);
     const body = new THREE.Mesh(cylGeo, mats.tankWhite);
     body.position.y = 2.6;
     body.userData.isShell = true;
     vesselGroup.add(body);
 
+    // Circumferential weld/stiffening bands
+    for (const bx of [-3.2, 0, 3.2]) {
+      const band = new THREE.Mesh(
+        new THREE.TorusGeometry(1.23, 0.045, 6, 22),
+        mats.tankGrey
+      );
+      band.rotateY(Math.PI / 2);
+      band.position.set(bx, 2.6, 0);
+      vesselGroup.add(band);
+    }
+
     for (const sx of [-5.5, 5.5]) {
-      const cap = new THREE.Mesh(new THREE.SphereGeometry(1.2, 14, 10), mats.tankGrey);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(1.2, 16, 10), mats.tankGrey);
       cap.scale.set(0.55, 1, 1);
       cap.position.set(sx, 2.6, 0);
       vesselGroup.add(cap);
     }
     for (const sx of [-3.6, 3.6]) {
       const saddle = new THREE.Mesh(
-        new THREE.BoxGeometry(0.65, 1.6, 2.0),
+        new THREE.BoxGeometry(0.68, 1.6, 2.1),
         mats.concreteCurb
       );
       saddle.position.set(sx, 0.8, 0);
@@ -86,65 +104,40 @@ export function buildAlkylationUnit(mats: RefineryMaterials): {
     }
     vesselGroup.position.set(vx, padY, -78);
     unit.add(vesselGroup);
+
+    // Acid feed manifold drop with valve
+    unit.add(
+      createIndustrialPipe(
+        [
+          [vx, padY + 3.8, -78],
+          [vx, padY + 5.1, -78],
+          [vx, padY + 5.1, -68],
+          [vx, padY + 2.5, -68],
+        ],
+        0.18,
+        mats.safetyYellow,
+        mats.structuralDark
+      )
+    );
   }
 
   // 5. Elevated Fin-Fan Air-Cooled Condenser Bank (AC-701) with 6 active propeller fans
-  const bankGroup = new THREE.Group();
-  const bw = 20.0;
-  const bd = 8.4;
-  const deckY = 5.4;
-
-  const legGeo = new THREE.BoxGeometry(0.32, deckY, 0.32);
-  for (const lx of [-bw * 0.46, 0, bw * 0.46]) {
-    for (const lz of [-bd * 0.45, bd * 0.45]) {
-      const leg = new THREE.Mesh(legGeo, mats.structuralSteel);
-      leg.position.set(lx, deckY * 0.5, lz);
-      bankGroup.add(leg);
-    }
-  }
-
-  const finPlenum = new THREE.Mesh(
-    new THREE.BoxGeometry(bw, 1.0, bd),
-    mats.cladDark
-  );
-  finPlenum.position.y = deckY + 0.5;
-  bankGroup.add(finPlenum);
-
-  const ringGeo = new THREE.CylinderGeometry(1.35, 1.35, 0.55, 16, 1, true);
-  const ringMat = mats.structuralDark.clone();
-  ringMat.side = THREE.DoubleSide;
-  const bladeGeo = new THREE.BoxGeometry(2.3, 0.06, 0.24);
-
-  for (let i = 0; i < 6; i++) {
-    const col = i % 3;
-    const row = Math.floor(i / 3);
-    const fx = -6.2 + col * 6.2;
-    const fz = row === 0 ? -2.1 : 2.1;
-
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.set(fx, deckY + 1.25, fz);
-    bankGroup.add(ring);
-
-    const rotor = new THREE.Group();
-    rotor.position.set(fx, deckY + 1.2, fz);
-    const hub = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.24, 0.28, 10),
-      mats.structuralDark
-    );
-    rotor.add(hub);
-    for (let b = 0; b < 3; b++) {
-      const blade = new THREE.Mesh(bladeGeo, mats.safetyYellow);
-      blade.rotation.y = (b / 3) * Math.PI;
-      blade.rotation.x = 0.2;
-      rotor.add(blade);
-    }
-    rotor.rotation.y = i * 0.8;
-    airCoolerFans.push(rotor);
-    bankGroup.add(rotor);
-  }
-
+  const bankGroup = createFinFanBank(mats, {
+    cols: 3,
+    rows: 2,
+    deckY: 5.4,
+    fanRotors: airCoolerFans,
+  });
   bankGroup.position.set(85, padY, -28);
   unit.add(bankGroup);
+
+  // 6. Centrifugal pump row beneath air-cooler deck
+  for (const px of [75, 81, 87, 93]) {
+    const pump = createCentrifugalPumpSkid(mats);
+    pump.position.set(px, padY, -28);
+    pump.rotation.y = Math.PI / 2;
+    unit.add(pump);
+  }
 
   // Overhead process lines connecting towers & air-cooler bank
   unit.add(
@@ -173,6 +166,13 @@ export function buildAlkylationUnit(mats: RefineryMaterials): {
       mats.structuralDark
     )
   );
+
+  // Safety isolation valves on feed headers
+  for (const vx of [74, 88, 100]) {
+    const v = createValveAssembly(mats, 0.24, mats.pipeFireRed);
+    v.position.set(vx, padY + 2.2, -46);
+    unit.add(v);
+  }
 
   enableShadows(unit, true, true);
   return { group: unit, airCoolerFans };

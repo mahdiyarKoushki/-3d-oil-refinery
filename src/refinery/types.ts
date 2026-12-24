@@ -8,7 +8,11 @@ export type RefineryUnitId =
   | 'loading-terminal'
   | 'utilities-flare';
 
-export type CameraFocusId = RefineryUnitId | 'overview' | 'entrance';
+export type CameraFocusId = RefineryUnitId | 'overview' | 'entrance' | 'aerial' | 'ground';
+
+export type CameraMode = 'orbit' | 'aerial' | 'ground';
+
+export type QualityPreset = 'high' | 'medium' | 'low';
 
 export type LightingPreset = 'golden-hour' | 'high-noon' | 'night-shift';
 

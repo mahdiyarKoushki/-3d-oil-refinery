@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import type { RefineryMaterials } from '../../materials';
 import {
+  createCentrifugalPumpSkid,
+  createContactAoDecal,
   createFlangedColumn,
   createHeatExchangerBank,
   createIndustrialPipe,
   createProcessFurnace,
+  createValveAssembly,
   enableShadows,
 } from '../commonParts';
 
@@ -134,11 +137,21 @@ export function buildCduVduUnit(mats: RefineryMaterials): THREE.Group {
 
     // 6. Electrostatic Desalter Drum (Z = -35)
     const desalterGroup = new THREE.Group();
+    desalterGroup.add(createContactAoDecal(mats, 6.2, 2.8, 0.015));
     const drumGeo = new THREE.CylinderGeometry(1.5, 1.5, 10.5, 22);
     drumGeo.rotateZ(Math.PI / 2);
     const desalterBody = new THREE.Mesh(drumGeo, mats.tankGrey);
     desalterBody.position.set(0, 3.2, 0);
     desalterGroup.add(desalterBody);
+    // Desalter transformer bushings atop vessel
+    for (const bx of [-2.4, 2.4]) {
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(1.1, 0.9, 1.1),
+        mats.structuralDark
+      );
+      box.position.set(bx, 5.0, 0);
+      desalterGroup.add(box);
+    }
     for (const sx of [-5.25, 5.25]) {
       const cap = new THREE.Mesh(new THREE.SphereGeometry(1.5, 18, 12), mats.cladDark);
       cap.scale.set(0.55, 1, 1);
@@ -152,6 +165,19 @@ export function buildCduVduUnit(mats: RefineryMaterials): THREE.Group {
     }
     desalterGroup.position.set(t.desalterX, padY, -35);
     unit.add(desalterGroup);
+
+    // 6b. Row of charge & reflux centrifugal pump skids along south manifold aisle
+    for (const pxOffset of [-7, -3.5, 0, 3.5, 7]) {
+      const pump = createCentrifugalPumpSkid(mats);
+      pump.position.set(t.desalterX + pxOffset, padY, -19.5);
+      pump.rotation.y = Math.PI / 2;
+      unit.add(pump);
+    }
+
+    // Main crude feed isolation valve
+    const crudeValve = createValveAssembly(mats, 0.3, mats.pipeFireRed);
+    crudeValve.position.set(t.atmX, padY + 3.6, -24);
+    unit.add(crudeValve);
 
     // 7. Elevated Overhead Reflux Drum
     const refluxFrame = new THREE.Group();

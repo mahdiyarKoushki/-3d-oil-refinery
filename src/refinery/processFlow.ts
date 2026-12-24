@@ -26,22 +26,23 @@ export class ProcessFlowOverlay {
 
   constructor() {
     this.group.name = 'process-flow-overlay';
-    // Active refinery by default on initial load
-    this.group.visible = true;
+    // Off by default so the refinery opens crisp and photorealistic (toggleable via UI)
+    this.group.visible = false;
 
     const pulsesPerStream = 10;
     let totalInstances = 0;
 
     for (const stream of PROCESS_STREAMS) {
       const liftedWaypoints: [number, number, number][] = stream.waypoints.map(
-        ([x, y, z]) => [x, y + 0.65, z]
+        ([x, y, z]) => [x, y + 0.55, z]
       );
       const curve = buildOrthogonalPipeCurve(liftedWaypoints, 1.0);
-      const tubeGeo = new THREE.TubeGeometry(curve, 110, 0.2, 8, false);
+      const tubeGeo = new THREE.TubeGeometry(curve, 110, 0.11, 8, false);
       const tubeMat = new THREE.MeshBasicMaterial({
         color: stream.colorHex,
         transparent: true,
-        opacity: 0.48,
+        opacity: 0.34,
+        depthWrite: false,
       });
       this.geometries.push(tubeGeo);
       this.materials.push(tubeMat);
@@ -59,7 +60,7 @@ export class ProcessFlowOverlay {
       totalInstances += pulsesPerStream;
     }
 
-    const pulseGeo = new THREE.CapsuleGeometry(0.36, 1.45, 4, 8);
+    const pulseGeo = new THREE.CapsuleGeometry(0.22, 1.0, 4, 8);
     const pulseMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
     });

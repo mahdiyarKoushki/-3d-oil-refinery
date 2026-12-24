@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Sky } from 'three/addons/objects/Sky.js';
+import { SunLight } from 'three/addons/lights/SunLight.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildSiteEnvironment,
   type MovingTankerTrack,
@@ -29,10 +32,13 @@ import {
 } from './engineeringModel';
 import { createRefineryMaterials, type RefineryMaterials } from './materials';
 import { ProcessFlowOverlay } from './processFlow';
+import { createAtmosphericSkyMaterial } from './shaders';
 import type {
   CameraFocusId,
+  CameraMode,
   LayerVisibility,
   LightingPreset,
+  QualityPreset,
   RefineryUnitId,
 } from './types';
 
@@ -50,6 +56,7 @@ export interface EngineCallbacks {
   onHoverUnit: (unitId: RefineryUnitId | null) => void;
   onLabelsUpdate: (labels: ProjectedLabel[]) => void;
   onContextLost: (lost: boolean) => void;
+  onProgress?: (pct: number, status: string) => void;
 }
 
 // Pre-allocated scratch math helpers (zero GC inside animation loop)
@@ -58,11 +65,17 @@ const _camGoalTarget = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 const _pointerNdc = new THREE.Vector2();
 const _steamPos = new THREE.Vector3();
-const _steamQuat = new THREE.Quaternion();
 const _steamScale = new THREE.Vector3();
 const _steamMat4 = new THREE.Matrix4();
+const _emberPos = new THREE.Vector3();
+const _emberScale = new THREE.Vector3();
+const _emberMat4 = new THREE.Matrix4();
 const _truckPos = new THREE.Vector3();
 const _truckTan = new THREE.Vector3();
+const _identityQuat = new THREE.Quaternion();
+const _moveForward = new THREE.Vector3();
+const _moveRight = new THREE.Vector3();
+const _upAxis = new THREE.Vector3(0, 1, 0);
 
 function detectSoftwareWebGl(): boolean {
   try {
@@ -88,11 +101,15 @@ export class RefineryEngine {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly materials: RefineryMaterials;
-  private readonly sky: Sky;
+  private readonly skyMesh: THREE.Mesh;
+  private readonly skyMaterial: THREE.ShaderMaterial;
+  private readonly pmremGenerator: THREE.PMREMGenerator;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private readonly hemiLight: THREE.HemisphereLight;
-  private readonly keyLight: THREE.DirectionalLight;
+  private readonly keyLight: SunLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly nightLights: THREE.PointLight[];
+  private readonly lightConeMaterial: THREE.ShaderMaterial;
   private readonly unitGroups: Record<RefineryUnitId, THREE.Group>;
   private readonly pipesGroup: THREE.Group;
   private readonly siteGroup: THREE.Group;
@@ -107,8 +124,15 @@ export class RefineryEngine {
   private readonly raycaster = new THREE.Raycaster();
   private readonly interactables: THREE.Object3D[] = [];
   private readonly shellMeshes: Array<{ mesh: THREE.Mesh; originalMat: THREE.Material }> = [];
-  private readonly envTexture: THREE.Texture;
+  private readonly highlightGroup: THREE.Group;
+  private readonly highlightMat: THREE.LineBasicMaterial;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
 
+  private currentLighting: LightingPreset = 'golden-hour';
+  private currentQuality: QualityPreset;
+  private cameraMode: CameraMode = 'orbit';
+  private readonly keysPressed = new Set<string>();
   private startTime = performance.now();
   private lastTickTime = performance.now();
   private frameCount = 0;
@@ -119,13 +143,14 @@ export class RefineryEngine {
   private lastLabelEmit = 0;
   private lastHoverCheck = 0;
   private pointerDownPos = { x: 0, y: 0 };
-  private selectedUnitId: RefineryUnitId | null = null;
-  private highlightRing: THREE.Mesh;
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGl();
+    this.currentQuality = this.isSoftwareGl ? 'low' : 'high';
+
+    callbacks.onProgress?.(10, 'راه‌اندازی موتور رندر WebGL...');
 
     // 1. WebGLRenderer configuration
     this.renderer = new THREE.WebGLRenderer({
@@ -134,12 +159,13 @@ export class RefineryEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.1;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Per threejs-lighting (r182+): PCFSoftShadowMap is deprecated on WebGLRenderer
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -149,70 +175,87 @@ export class RefineryEngine {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.dataset.testid = 'refinery-webgl-canvas';
+    this.renderer.domElement.dataset.backend = this.isSoftwareGl ? 'webgl2-software' : 'webgl2-hw';
     container.appendChild(this.renderer.domElement);
 
     // 2. Scene, Camera & OrbitControls
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xc5d1de);
-    this.scene.fog = new THREE.FogExp2(0xc5d1de, 0.0018);
+    this.scene.background = new THREE.Color(0x0b1526);
+    this.scene.fog = new THREE.FogExp2(0x0f1d33, 0.00145);
 
-    this.camera = new THREE.PerspectiveCamera(aspect < 1 ? 60 : 44, aspect, 0.8, 1800);
+    this.camera = new THREE.PerspectiveCamera(aspect < 1 ? 60 : 44, aspect, 0.5, 2200);
     this.camera.position.set(...OVERVIEW_CAMERA.position);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(...OVERVIEW_CAMERA.target);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
-    this.controls.maxPolarAngle = Math.PI * 0.485;
-    this.controls.minDistance = 16;
-    this.controls.maxDistance = 420;
+    this.controls.maxPolarAngle = Math.PI * 0.492;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 460;
     this.controls.update();
 
     this.controls.addEventListener('start', () => {
       this.cameraAnimating = false;
     });
 
-    // 3. Studio PMREM RoomEnvironment
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = this.envTexture;
-    this.scene.environmentIntensity = 0.72;
-    pmrem.dispose();
+    // 3. Atmospheric GLSL Sky Dome + Dynamic PMREM Generator
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.pmremGenerator.compileCubemapShader();
 
-    // 4. Atmospheric Sky + 3-Point Warm/Cool Rig
-    this.sky = new Sky();
-    this.sky.scale.setScalar(1800);
-    this.scene.add(this.sky);
+    this.skyMaterial = createAtmosphericSkyMaterial();
+    const skyGeo = new THREE.SphereGeometry(1400, 32, 20);
+    this.skyMesh = new THREE.Mesh(skyGeo, this.skyMaterial);
+    this.skyMesh.frustumCulled = false;
+    this.scene.add(this.skyMesh);
 
-    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, 0.75);
+    // 4. Lighting Rig — Native r186+ Cascaded SunLight (CSM) for crisp close-up & wide shadows
+    this.hemiLight = new THREE.HemisphereLight(0x88b4e6, 0x262c38, 0.72);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff1d6, 2.2);
+    this.keyLight = new SunLight(0xfff1d6, 2.2);
     this.keyLight.position.set(-140, 88, 120);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
-    this.keyLight.shadow.camera.near = 20;
-    this.keyLight.shadow.camera.far = 480;
-    this.keyLight.shadow.camera.left = -200;
-    this.keyLight.shadow.camera.right = 200;
-    this.keyLight.shadow.camera.top = 180;
-    this.keyLight.shadow.camera.bottom = -180;
-    this.keyLight.shadow.bias = -0.0005;
-    this.keyLight.shadow.normalBias = 0.03;
+    const cascadeRes = this.currentQuality === 'high' ? 2048 : 1024;
+    this.keyLight.shadow.mapSize.set(cascadeRes, cascadeRes);
+    this.keyLight.shadow.camera.near = 1.0;
+    this.keyLight.shadow.camera.far = 420;
+    this.keyLight.shadow.bias = -0.00035;
+    this.keyLight.shadow.normalBias = 0.04;
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.7);
-    this.rimLight.position.set(145, 58, -110);
+    this.rimLight = new THREE.DirectionalLight(0x60a5fa, 0.75);
+    this.rimLight.position.set(145, 62, -115);
     this.scene.add(this.rimLight);
 
-    // 5. Materials & Procedural Refinery Complexes
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    // 5. Crisp MSAA Selective Post-Processing Pipeline (eliminates jagged edges & halo glare)
+    const composerTarget = new THREE.WebGLRenderTarget(width, height, {
+      type: THREE.HalfFloatType,
+      samples: this.isSoftwareGl ? 0 : 4,
+    });
+    this.composer = new EffectComposer(this.renderer, composerTarget);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.08,
+      0.22,
+      1.95
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
+    // 6. Generate multi-channel PBR textures & materials
+    callbacks.onProgress?.(32, 'تولید بافت‌های PBR و متریال‌های صنعتی...');
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     this.materials = createRefineryMaterials(maxAniso, this.isSoftwareGl);
 
+    // 7. Build site environment & all 8 refinery complexes
+    callbacks.onProgress?.(58, 'ساخت زیرساخت سایت، پایپ‌رک و دروازه ورودی...');
     const site = buildSiteEnvironment(this.materials);
     this.siteGroup = site.siteGroup;
     this.pipesGroup = site.pipesGroup;
     this.nightLights = site.nightLights;
+    this.lightConeMaterial = site.lightConeMaterial;
     this.truckLoopCurve = site.truckLoopCurve;
     this.movingTrucks = site.movingTrucks;
     this.personnel = site.personnel;
@@ -221,6 +264,7 @@ export class RefineryEngine {
     this.scene.add(this.siteGroup);
     this.scene.add(this.pipesGroup);
 
+    callbacks.onProgress?.(78, 'مونتاژ ۸ مجتمع فرآیندی، مخازن و سیستم فلر...');
     const cdu = buildCduVduUnit(this.materials);
     const fcc = buildFccUnit(this.materials);
     const reformer = buildHydroReformerUnit(this.materials);
@@ -270,26 +314,35 @@ export class RefineryEngine {
       this.interactables.push(proxy);
     }
 
-    // 6. Selected Unit Ground Perimeter Highlight Frame
-    this.highlightRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.96, 1.0, 4),
-      new THREE.MeshBasicMaterial({
-        color: 0xf59e0b,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.9,
-      })
-    );
-    this.highlightRing.rotation.x = -Math.PI / 2;
-    this.highlightRing.rotation.z = Math.PI / 4;
-    this.highlightRing.visible = false;
-    this.scene.add(this.highlightRing);
+    // 8. Crisp Rectangular Perimeter Selection Highlight Frame
+    this.highlightGroup = new THREE.Group();
+    this.highlightMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const rectPts = [
+      new THREE.Vector3(-0.5, 0, -0.5),
+      new THREE.Vector3(0.5, 0, -0.5),
+      new THREE.Vector3(0.5, 0, 0.5),
+      new THREE.Vector3(-0.5, 0, 0.5),
+      new THREE.Vector3(-0.5, 0, -0.5),
+    ];
+    const rectGeo = new THREE.BufferGeometry().setFromPoints(rectPts);
+    const rectLine = new THREE.Line(rectGeo, this.highlightMat);
+    this.highlightGroup.add(rectLine);
+    const rectLine2 = rectLine.clone();
+    rectLine2.position.y = 0.35;
+    this.highlightGroup.add(rectLine2);
+    this.highlightGroup.visible = false;
+    this.scene.add(this.highlightGroup);
 
-    // 7. Process Flow Overlay (enabled by default)
+    // 9. Process Flow Overlay (enabled by default)
     this.processFlow = new ProcessFlowOverlay();
     this.scene.add(this.processFlow.group);
 
-    this.setLightingPreset('night-shift');
+    callbacks.onProgress?.(92, 'تنظیم نورپردازی اتمسفریک و بازتاب‌های محیطی...');
+    this.setLightingPreset('golden-hour');
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -297,18 +350,52 @@ export class RefineryEngine {
 
     this.bindEvents();
     this.emitLabels(true);
+    callbacks.onProgress?.(100, 'آماده نمایش');
     this.tick();
+  }
+
+  /**
+   * Bakes the live atmospheric sky dome directly into a PMREM environment map
+   * so all metallic jacketing, galvanized pipes, tanks, and glass reflect the true sky.
+   */
+  private bakeEnvironmentFromSky(): void {
+    const envScene = new THREE.Scene();
+    const envSky = new THREE.Mesh(
+      new THREE.SphereGeometry(50, 24, 16),
+      this.skyMaterial
+    );
+    envScene.add(envSky);
+
+    const nextRt = this.pmremGenerator.fromScene(envScene, 0.04);
+    envSky.geometry.dispose();
+
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+    }
+    this.envRenderTarget = nextRt;
+    this.scene.environment = nextRt.texture;
   }
 
   private bindEvents(): void {
     const canvas = this.renderer.domElement;
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
     canvas.addEventListener('pointerdown', this.handlePointerDown);
     canvas.addEventListener('pointerup', this.handlePointerUp);
     canvas.addEventListener('pointermove', this.handlePointerMove);
     canvas.addEventListener('webglcontextlost', this.handleContextLost);
     canvas.addEventListener('webglcontextrestored', this.handleContextRestored);
   }
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    this.keysPressed.add(e.code);
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keysPressed.delete(e.code);
+  };
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
@@ -328,7 +415,9 @@ export class RefineryEngine {
     this.camera.fov = aspect < 1 ? 60 : 44;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
-    this.renderer.render(this.scene, this.camera);
+    this.composer.setSize(width, height);
+    this.bloomPass.resolution.set(width, height);
+    this.renderFrame();
     this.emitLabels(true);
   };
 
@@ -375,19 +464,17 @@ export class RefineryEngine {
   };
 
   public selectUnit(unitId: RefineryUnitId | null): void {
-    this.selectedUnitId = unitId;
     if (!unitId) {
-      this.highlightRing.visible = false;
+      this.highlightGroup.visible = false;
       return;
     }
     const spec = REFINERY_UNITS[unitId];
     const { minX, maxX, minZ, maxZ } = spec.padBounds;
     const cx = (minX + maxX) * 0.5;
     const cz = (minZ + maxZ) * 0.5;
-    const radius = Math.max(maxX - minX, maxZ - minZ) * 0.72;
-    this.highlightRing.position.set(cx, 0.36, cz);
-    this.highlightRing.scale.set(radius, radius, 1);
-    this.highlightRing.visible = true;
+    this.highlightGroup.position.set(cx, 0.36, cz);
+    this.highlightGroup.scale.set(maxX - minX + 1.6, 1, maxZ - minZ + 1.6);
+    this.highlightGroup.visible = true;
   }
 
   public focusCamera(focusId: CameraFocusId): void {
@@ -397,92 +484,177 @@ export class RefineryEngine {
     this.cameraAnimating = true;
   }
 
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+    if (mode === 'aerial') {
+      this.controls.maxPolarAngle = Math.PI * 0.49;
+      this.controls.minDistance = 24;
+      this.focusCamera('aerial');
+    } else if (mode === 'ground') {
+      this.controls.maxPolarAngle = Math.PI * 0.56;
+      this.controls.minDistance = 4;
+      this.focusCamera('ground');
+    } else {
+      this.controls.maxPolarAngle = Math.PI * 0.492;
+      this.controls.minDistance = 8;
+      this.focusCamera('overview');
+    }
+  }
+
+  public setQualityPreset(quality: QualityPreset): void {
+    this.currentQuality = quality;
+    const dpr =
+      quality === 'high' && !this.isSoftwareGl
+        ? Math.min(window.devicePixelRatio, 2)
+        : quality === 'medium' && !this.isSoftwareGl
+        ? Math.min(window.devicePixelRatio, 1.5)
+        : 1;
+    this.renderer.setPixelRatio(dpr);
+
+    if (!this.isSoftwareGl) {
+      // SunLight uses 2 CSM cascades side-by-side in an atlas (2048 -> 4096×2048 atlas)
+      const sSize = quality === 'high' ? 2048 : quality === 'medium' ? 1024 : 512;
+      this.keyLight.shadow.mapSize.set(sSize, sSize);
+      this.keyLight.shadow.map?.dispose();
+      this.keyLight.shadow.map = null;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(width, height);
+    this.composer.setSize(width, height);
+    this.updateLightConeOpacity();
+  }
+
+  private updateLightConeOpacity(): void {
+    const showCones =
+      this.currentLighting === 'night-shift' && this.currentQuality !== 'low';
+    this.lightConeMaterial.uniforms.uOpacity.value = showCones ? 0.022 : 0.0;
+  }
+
   public setLightingPreset(preset: LightingPreset): void {
-    const uniforms = this.sky.material.uniforms;
-    const sunPos = new THREE.Vector3();
+    this.currentLighting = preset;
+    const su = this.skyMaterial.uniforms;
 
     if (preset === 'golden-hour') {
-      this.sky.visible = true;
-      uniforms['turbidity'].value = 6.5;
-      uniforms['rayleigh'].value = 2.4;
-      uniforms['mieCoefficient'].value = 0.005;
-      uniforms['mieDirectionalG'].value = 0.82;
-      sunPos.setFromSphericalCoords(1, THREE.MathUtils.degToRad(74), THREE.MathUtils.degToRad(-125));
-      uniforms['sunPosition'].value.copy(sunPos);
+      su.uZenithColor.value.setHex(0x2a528a);
+      su.uHorizonColor.value.setHex(0xe5a972);
+      su.uGroundColor.value.setHex(0x4a3b2c);
+      su.uSunDir.value.set(-0.68, 0.22, 0.68).normalize();
+      su.uSunColor.value.setHex(0xffd292);
+      su.uSunIntensity.value = 1.15;
+      su.uStarStrength.value = 0.0;
+      su.uHorizonGlow.value.setHex(0xd97736);
+      su.uHorizonGlowStrength.value = 0.36;
+      su.uCloudOpacity.value = 0.22;
 
-      this.keyLight.position.set(-145, 76, 128);
-      this.keyLight.color.setHex(0xffd7a3);
-      this.keyLight.intensity = 2.45;
-      this.hemiLight.color.setHex(0xb8d4f4);
-      this.hemiLight.groundColor.setHex(0x4b4640);
-      this.hemiLight.intensity = 0.72;
-      this.rimLight.color.setHex(0x93c5fd);
-      this.rimLight.intensity = 0.75;
-      this.scene.background = new THREE.Color(0xd6c3ad);
-      this.scene.fog = new THREE.FogExp2(0xd6c3ad, 0.0017);
-      this.scene.environmentIntensity = 0.78;
-      this.renderer.toneMappingExposure = 1.08;
+      this.keyLight.position.set(-165, 62, 140);
+      this.keyLight.color.setHex(0xffd49e);
+      this.keyLight.intensity = 2.65;
+      this.hemiLight.color.setHex(0xbfd8f5);
+      this.hemiLight.groundColor.setHex(0x524536);
+      this.hemiLight.intensity = 0.78;
+      this.rimLight.color.setHex(0x8ec5fc);
+      this.rimLight.intensity = 0.8;
+      this.scene.background = new THREE.Color(0xdcb084);
+      this.scene.fog = new THREE.FogExp2(0xd6ae87, 0.00105);
+      this.scene.environmentIntensity = 0.72;
+      this.renderer.toneMappingExposure = 1.02;
+      this.bloomPass.strength = 0.05;
+      this.bloomPass.radius = 0.18;
+      this.bloomPass.threshold = 2.1;
 
       this.nightLights.forEach((l) => (l.intensity = 0));
-      this.materials.floodLamp.emissiveIntensity = 0.25;
-      this.materials.windowWarm.emissiveIntensity = 0.7;
+      this.materials.floodLamp.emissiveIntensity = 0.3;
+      this.materials.windowWarm.emissiveIntensity = 0.65;
       this.signMaterial.emissiveIntensity = 0.55;
-      this.personnel.nightHeadlamps.emissiveIntensity = 0.35;
-      this.utilitiesAnim.flareLights.forEach((l) => (l.intensity = 24));
+      this.personnel.nightHeadlamps.emissiveIntensity = 0.3;
+      this.utilitiesAnim.flareLights.forEach((l) => (l.intensity = 32));
+      this.utilitiesAnim.flareMaterials.forEach((m) => (m.uniforms.uIntensity.value = 0.95));
+      this.materials.steamPuff.opacity = 0.38;
     } else if (preset === 'high-noon') {
-      this.sky.visible = true;
-      uniforms['turbidity'].value = 3.2;
-      uniforms['rayleigh'].value = 1.1;
-      uniforms['mieCoefficient'].value = 0.003;
-      uniforms['mieDirectionalG'].value = 0.75;
-      sunPos.setFromSphericalCoords(1, THREE.MathUtils.degToRad(32), THREE.MathUtils.degToRad(-140));
-      uniforms['sunPosition'].value.copy(sunPos);
+      su.uZenithColor.value.setHex(0x286cb8);
+      su.uHorizonColor.value.setHex(0xc8dcee);
+      su.uGroundColor.value.setHex(0x7c705e);
+      su.uSunDir.value.set(-0.38, 0.84, 0.38).normalize();
+      su.uSunColor.value.setHex(0xfff7e6);
+      su.uSunIntensity.value = 1.0;
+      su.uStarStrength.value = 0.0;
+      su.uHorizonGlow.value.setHex(0xbfd6ec);
+      su.uHorizonGlowStrength.value = 0.2;
+      su.uCloudOpacity.value = 0.18;
 
-      this.keyLight.position.set(-85, 160, 95);
-      this.keyLight.color.setHex(0xfffaf0);
-      this.keyLight.intensity = 2.6;
+      this.keyLight.position.set(-88, 170, 98);
+      this.keyLight.color.setHex(0xfff9f0);
+      this.keyLight.intensity = 2.75;
       this.hemiLight.color.setHex(0xe0f2fe);
-      this.hemiLight.groundColor.setHex(0x645e56);
-      this.hemiLight.intensity = 0.9;
+      this.hemiLight.groundColor.setHex(0x6e655a);
+      this.hemiLight.intensity = 0.92;
       this.rimLight.color.setHex(0xdbeafe);
-      this.rimLight.intensity = 0.55;
-      this.scene.background = new THREE.Color(0xc7d7e6);
-      this.scene.fog = new THREE.FogExp2(0xc7d7e6, 0.0015);
-      this.scene.environmentIntensity = 0.85;
-      this.renderer.toneMappingExposure = 1.04;
+      this.rimLight.intensity = 0.6;
+      this.scene.background = new THREE.Color(0xc2d5e6);
+      this.scene.fog = new THREE.FogExp2(0xc4d5e4, 0.00095);
+      this.scene.environmentIntensity = 0.75;
+      this.renderer.toneMappingExposure = 1.0;
+      this.bloomPass.strength = 0.04;
+      this.bloomPass.radius = 0.16;
+      this.bloomPass.threshold = 2.2;
 
       this.nightLights.forEach((l) => (l.intensity = 0));
-      this.materials.floodLamp.emissiveIntensity = 0.1;
-      this.materials.windowWarm.emissiveIntensity = 0.2;
-      this.signMaterial.emissiveIntensity = 0.35;
+      this.materials.floodLamp.emissiveIntensity = 0.15;
+      this.materials.windowWarm.emissiveIntensity = 0.25;
+      this.signMaterial.emissiveIntensity = 0.38;
       this.personnel.nightHeadlamps.emissiveIntensity = 0.2;
-      this.utilitiesAnim.flareLights.forEach((l) => (l.intensity = 14));
+      this.utilitiesAnim.flareLights.forEach((l) => (l.intensity = 18));
+      this.utilitiesAnim.flareMaterials.forEach((m) => (m.uniforms.uIntensity.value = 0.85));
+      this.materials.steamPuff.opacity = 0.42;
     } else {
-      // Night Shift Facility
-      this.sky.visible = false;
-      this.scene.background = new THREE.Color(0x070d16);
+      // Crisp Blue-Hour Industrial Night (clean cool sky, zero magenta tint, zero hazy bloom)
+      su.uZenithColor.value.setHex(0x0a1628);
+      su.uHorizonColor.value.setHex(0x1b304d);
+      su.uGroundColor.value.setHex(0x0b111a);
+      su.uSunDir.value.set(0.65, -0.12, -0.75).normalize();
+      su.uSunColor.value.setHex(0x8bb4de);
+      su.uSunIntensity.value = 0.06;
+      su.uStarStrength.value = 0.8;
+      su.uHorizonGlow.value.setHex(0x284366);
+      su.uHorizonGlowStrength.value = 0.22;
+      su.uCloudOpacity.value = 0.1;
 
       this.keyLight.position.set(110, 120, -90);
-      this.keyLight.color.setHex(0x4a77ad);
-      this.keyLight.intensity = 0.44;
-      this.hemiLight.color.setHex(0x1b3557);
-      this.hemiLight.groundColor.setHex(0x0b1019);
-      this.hemiLight.intensity = 0.30;
-      this.rimLight.color.setHex(0x38bdf8);
-      this.rimLight.intensity = 0.35;
-      this.scene.fog = new THREE.FogExp2(0x070d16, 0.0020);
-      this.scene.environmentIntensity = 0.28;
-      this.renderer.toneMappingExposure = 1.08;
+      this.keyLight.color.setHex(0x7ca6d6);
+      this.keyLight.intensity = 0.78;
+      this.hemiLight.color.setHex(0x3a6294);
+      this.hemiLight.groundColor.setHex(0x1a2230);
+      this.hemiLight.intensity = 0.56;
+      this.rimLight.color.setHex(0x5b9bd5);
+      this.rimLight.intensity = 0.42;
+      this.scene.background = new THREE.Color(0x0d1a2e);
+      this.scene.fog = new THREE.FogExp2(0x101f36, 0.00095);
+      this.scene.environmentIntensity = 0.42;
+      this.renderer.toneMappingExposure = 1.04;
+      this.bloomPass.strength = 0.08;
+      this.bloomPass.radius = 0.22;
+      this.bloomPass.threshold = 1.95;
 
       this.nightLights.forEach((l) => {
-        l.intensity = typeof l.userData.nightIntensity === 'number' ? l.userData.nightIntensity : 185;
+        l.intensity =
+          typeof l.userData.nightIntensity === 'number'
+            ? l.userData.nightIntensity
+            : 240;
       });
-      this.materials.floodLamp.emissiveIntensity = 4.6;
-      this.materials.windowWarm.emissiveIntensity = 3.4;
-      this.signMaterial.emissiveIntensity = 0.98;
-      this.personnel.nightHeadlamps.emissiveIntensity = 2.6;
-      this.utilitiesAnim.flareLights.forEach((l) => (l.intensity = 210));
+      this.materials.floodLamp.emissiveIntensity = 2.8;
+      this.materials.windowWarm.emissiveIntensity = 2.4;
+      this.signMaterial.emissiveIntensity = 0.92;
+      this.personnel.nightHeadlamps.emissiveIntensity = 2.2;
+      this.utilitiesAnim.flareLights.forEach((l) => (l.intensity = 220));
+      this.utilitiesAnim.flareMaterials.forEach((m) => (m.uniforms.uIntensity.value = 1.35));
+      this.materials.steamPuff.opacity = 0.22;
     }
+
+    this.updateLightConeOpacity();
+    this.bakeEnvironmentFromSky();
   }
 
   public setLayerVisibility(layers: LayerVisibility): void {
@@ -544,6 +716,53 @@ export class RefineryEngine {
     this.callbacks.onLabelsUpdate(labels);
   }
 
+  private updateGroundWalk(delta: number): void {
+    if (this.cameraMode !== 'ground' || this.keysPressed.size === 0) return;
+    const speed = this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight') ? 34 : 18;
+    const step = speed * delta;
+
+    this.camera.getWorldDirection(_moveForward);
+    _moveForward.y = 0;
+    if (_moveForward.lengthSq() < 1e-4) return;
+    _moveForward.normalize();
+    _moveRight.crossVectors(_moveForward, _upAxis).normalize();
+
+    let dx = 0;
+    let dz = 0;
+    if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) {
+      dx += _moveForward.x * step;
+      dz += _moveForward.z * step;
+    }
+    if (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')) {
+      dx -= _moveForward.x * step;
+      dz -= _moveForward.z * step;
+    }
+    if (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight')) {
+      dx += _moveRight.x * step;
+      dz += _moveRight.z * step;
+    }
+    if (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft')) {
+      dx -= _moveRight.x * step;
+      dz -= _moveRight.z * step;
+    }
+
+    if (dx !== 0 || dz !== 0) {
+      this.cameraAnimating = false;
+      this.camera.position.x = THREE.MathUtils.clamp(this.camera.position.x + dx, -195, 195);
+      this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z + dz, -125, 175);
+      this.controls.target.x += dx;
+      this.controls.target.z += dz;
+    }
+  }
+
+  private renderFrame(): void {
+    if (this.isSoftwareGl || this.currentQuality === 'low') {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render();
+    }
+  }
+
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -572,45 +791,17 @@ export class RefineryEngine {
     const elapsed = (now - this.startTime) / 1000;
     this.lastTickTime = now;
 
+    this.skyMaterial.uniforms.uTime.value = elapsed;
+
     // 1. Exponential camera preset damping
     if (this.cameraAnimating) {
       const lambda = 5.2;
-      this.camera.position.x = THREE.MathUtils.damp(
-        this.camera.position.x,
-        _camGoalPos.x,
-        lambda,
-        delta
-      );
-      this.camera.position.y = THREE.MathUtils.damp(
-        this.camera.position.y,
-        _camGoalPos.y,
-        lambda,
-        delta
-      );
-      this.camera.position.z = THREE.MathUtils.damp(
-        this.camera.position.z,
-        _camGoalPos.z,
-        lambda,
-        delta
-      );
-      this.controls.target.x = THREE.MathUtils.damp(
-        this.controls.target.x,
-        _camGoalTarget.x,
-        lambda,
-        delta
-      );
-      this.controls.target.y = THREE.MathUtils.damp(
-        this.controls.target.y,
-        _camGoalTarget.y,
-        lambda,
-        delta
-      );
-      this.controls.target.z = THREE.MathUtils.damp(
-        this.controls.target.z,
-        _camGoalTarget.z,
-        lambda,
-        delta
-      );
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camGoalPos.x, lambda, delta);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camGoalPos.y, lambda, delta);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camGoalPos.z, lambda, delta);
+      this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, _camGoalTarget.x, lambda, delta);
+      this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, _camGoalTarget.y, lambda, delta);
+      this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, _camGoalTarget.z, lambda, delta);
 
       if (
         this.camera.position.distanceTo(_camGoalPos) < 0.25 &&
@@ -620,46 +811,55 @@ export class RefineryEngine {
       }
     }
 
+    this.updateGroundWalk(delta);
     this.controls.update();
 
-    // 2. Cooling tower & fin-fan impeller rotation (14 active rotors)
+    // Keep sky dome centered on camera
+    this.skyMesh.position.copy(this.camera.position);
+
+    // 2. Cooling tower & fin-fan impeller rotation
     for (const rotor of this.allFanRotors) {
       rotor.rotation.y += delta * 4.2;
     }
 
-    // 3. Rising cooling tower steam plumes (40 soft puffs)
+    // 3. Soft camera-facing billowing cooling tower steam clouds
     const { steamPuffs, steamSeeds } = this.utilitiesAnim;
     for (let i = 0; i < steamSeeds.length; i++) {
       const s = steamSeeds[i];
       const life = (s.phase + elapsed * s.speed) % 1;
-      const climb = life * 17.0;
-      const swell = Math.sin(life * Math.PI) * 2.15 + 0.35;
+      const climb = life * 19.5;
+      const swell = Math.sin(life * Math.PI) * 2.5 + 0.45;
       _steamPos.set(
-        s.x + life * s.driftX * 3.0,
+        s.x + life * s.driftX * 3.4,
         s.y + climb,
-        s.z + life * s.driftZ * 2.5
+        s.z + life * s.driftZ * 2.8
       );
-      _steamQuat.setFromAxisAngle(
-        new THREE.Vector3(0, 1, 0),
-        elapsed * 0.4 + s.phase * 6.2
-      );
-      _steamScale.set(swell * 1.15, swell * 0.85, swell * 1.15);
-      _steamMat4.compose(_steamPos, _steamQuat, _steamScale);
+      _steamScale.set(swell * 1.15, swell * 0.95, 1);
+      _steamMat4.compose(_steamPos, this.camera.quaternion, _steamScale);
       steamPuffs.setMatrixAt(i, _steamMat4);
     }
     steamPuffs.instanceMatrix.needsUpdate = true;
 
-    // 4. Twin flare flame organic shimmer
-    this.utilitiesAnim.flareFlameGroups.forEach((fg, idx) => {
-      const off = idx * 1.9;
-      const flicker =
-        1.0 + Math.sin(elapsed * 11.3 + off) * 0.09 + Math.cos(elapsed * 17.7 + off) * 0.07;
-      fg.scale.set(
-        0.95 + Math.sin(elapsed * 7.1 + off) * 0.08,
-        flicker,
-        0.95 + Math.cos(elapsed * 8.4 + off) * 0.08
+    // 4. GLSL Volumetric Flare Flame Animation + Rising Embers
+    for (const fm of this.utilitiesAnim.flareMaterials) {
+      fm.uniforms.uTime.value = elapsed;
+    }
+    const { embers, emberSeeds } = this.utilitiesAnim;
+    for (let i = 0; i < emberSeeds.length; i++) {
+      const e = emberSeeds[i];
+      const life = (e.phase + elapsed * e.speed) % 1;
+      const sway = Math.sin(elapsed * 3.1 + e.phase * 12) * e.radius;
+      _emberPos.set(
+        e.originX + life * 4.8 + sway,
+        e.originY + life * 11.5,
+        e.originZ - life * 2.1 + Math.cos(elapsed * 2.6 + e.phase * 9) * e.radius * 0.6
       );
-    });
+      const sc = Math.max(0.01, (1 - life) * 1.25);
+      _emberScale.set(sc, sc, sc);
+      _emberMat4.compose(_emberPos, _identityQuat, _emberScale);
+      embers.setMatrixAt(i, _emberMat4);
+    }
+    embers.instanceMatrix.needsUpdate = true;
 
     // 5. Moving road tanker trucks circling the asphalt boulevard ring
     for (const track of this.movingTrucks) {
@@ -676,10 +876,19 @@ export class RefineryEngine {
     // 7. Active process flow tracer pulses
     this.processFlow.update(elapsed);
 
-    // 7. Render frame
-    this.renderer.render(this.scene, this.camera);
+    // 8. Render frame
+    this.renderFrame();
     this.frameCount += 1;
     this.renderer.domElement.dataset.frameCount = String(this.frameCount);
+    if (this.frameCount % 60 === 1) {
+      const info = this.renderer.info;
+      this.renderer.domElement.dataset.stats = JSON.stringify({
+        calls: info.render.calls,
+        triangles: info.render.triangles,
+        geometries: info.memory.geometries,
+        textures: info.memory.textures,
+      });
+    }
     this.emitLabels(false);
 
     if (this.isSoftwareGl) {
@@ -696,6 +905,8 @@ export class RefineryEngine {
 
     const canvas = this.renderer.domElement;
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
     canvas.removeEventListener('pointerup', this.handlePointerUp);
     canvas.removeEventListener('pointermove', this.handlePointerMove);
@@ -706,7 +917,18 @@ export class RefineryEngine {
     this.processFlow.dispose();
     this.disposeSiteExtra();
     this.materials.dispose();
-    this.envTexture.dispose();
+    this.skyMaterial.dispose();
+    this.highlightMat.dispose();
+    this.envRenderTarget?.dispose();
+    this.pmremGenerator.dispose();
+    this.composer.dispose();
+
+    for (const grp of Object.values(this.unitGroups)) {
+      const extra = grp.userData.disposables as Array<{ dispose: () => void }> | undefined;
+      if (extra) {
+        extra.forEach((d) => d.dispose());
+      }
+    }
 
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {

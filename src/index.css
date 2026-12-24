@@ -41,3 +41,149 @@ body,
 .industrial-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.5);
 }
+
+/* 3D Animated Industrial Loading Screen Keyframes */
+.loader-stage {
+  perspective: 1100px;
+}
+
+.loader-preserve-3d {
+  transform-style: preserve-3d;
+}
+
+@keyframes loader-turntable {
+  0% {
+    transform: rotateX(60deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(60deg) rotateZ(360deg);
+  }
+}
+
+@keyframes loader-orbit-a {
+  0% {
+    transform: rotateX(72deg) rotateY(14deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(72deg) rotateY(14deg) rotateZ(360deg);
+  }
+}
+
+@keyframes loader-orbit-b {
+  0% {
+    transform: rotateX(64deg) rotateY(-22deg) rotateZ(360deg);
+  }
+  100% {
+    transform: rotateX(64deg) rotateY(-22deg) rotateZ(0deg);
+  }
+}
+
+@keyframes loader-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes loader-flame {
+  0%, 100% {
+    transform: scaleY(1) scaleX(1) translateY(0);
+    opacity: 0.92;
+  }
+  33% {
+    transform: scaleY(1.22) scaleX(0.88) translateY(-2px);
+    opacity: 1;
+  }
+  66% {
+    transform: scaleY(0.88) scaleX(1.08) translateY(1px);
+    opacity: 0.85;
+  }
+}
+
+@keyframes loader-steam {
+  0% {
+    transform: translateY(0) scale(0.6);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translateY(-26px) translateX(6px) scale(1.7);
+    opacity: 0;
+  }
+}
+
+@keyframes loader-flow {
+  0% {
+    stroke-dashoffset: 36;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes loader-scan {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(200%);
+  }
+}
+
+@keyframes loader-pulse-glow {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.08);
+  }
+}
+
+.anim-turntable {
+  animation: loader-turntable 16s linear infinite;
+}
+.anim-orbit-a {
+  animation: loader-orbit-a 9s linear infinite;
+}
+.anim-orbit-b {
+  animation: loader-orbit-b 13s linear infinite;
+}
+.anim-float {
+  animation: loader-float 3.8s ease-in-out infinite;
+}
+.anim-flame {
+  animation: loader-flame 0.9s ease-in-out infinite;
+  transform-origin: bottom center;
+}
+.anim-steam {
+  animation: loader-steam 2.6s ease-out infinite;
+}
+.anim-flow {
+  animation: loader-flow 1.4s linear infinite;
+}
+.anim-scan {
+  animation: loader-scan 3.2s linear infinite;
+}
+.anim-pulse-glow {
+  animation: loader-pulse-glow 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-turntable,
+  .anim-orbit-a,
+  .anim-orbit-b,
+  .anim-float,
+  .anim-flame,
+  .anim-steam,
+  .anim-flow,
+  .anim-scan,
+  .anim-pulse-glow {
+    animation: none;
+  }
+}

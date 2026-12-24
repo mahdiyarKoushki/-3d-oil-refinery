@@ -98,6 +98,17 @@ function createWorkerRig(
   vest.position.y = 0.31;
   torso.add(vest);
 
+  // Dual high-visibility silver reflective bands across safety vest
+  const refBandMat = mats.clipboard;
+  for (const ry of [0.22, 0.39]) {
+    const band = new THREE.Mesh(
+      new THREE.BoxGeometry(0.445, 0.045, 0.265),
+      refBandMat
+    );
+    band.position.y = ry;
+    torso.add(band);
+  }
+
   // Head + Safety Hard Hat + LED Headlamp
   const head = new THREE.Mesh(geos.head, mats.skin);
   head.position.set(0, 0.74, 0);

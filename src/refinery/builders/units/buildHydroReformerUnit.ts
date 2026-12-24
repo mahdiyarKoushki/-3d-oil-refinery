@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import type { RefineryMaterials } from '../../materials';
 import {
+  createCentrifugalPumpSkid,
+  createContactAoDecal,
   createFlangedColumn,
   createHeatExchangerBank,
   createIndustrialPipe,
   createProcessFurnace,
+  createSafetyLadder,
+  createValveAssembly,
   enableShadows,
 } from '../commonParts';
 
@@ -33,13 +37,46 @@ export function buildHydroReformerUnit(mats: RefineryMaterials): THREE.Group {
     unit.add(r);
   }
 
-  // Shared overhead structural gantry connecting all 6 reactors
+  // Shared overhead structural gantry connecting all 6 reactors with safety rail & ladder
   const gantry = new THREE.Mesh(
-    new THREE.BoxGeometry(34.0, 0.36, 3.8),
+    new THREE.BoxGeometry(34.0, 0.24, 3.8),
     mats.gratingSteel
   );
   gantry.position.set(10, padY + 12.6, -56);
   unit.add(gantry);
+  for (const rz of [-57.8, -54.2]) {
+    const r = new THREE.Mesh(
+      new THREE.BoxGeometry(34.0, 0.08, 0.08),
+      mats.safetyYellow
+    );
+    r.position.set(10, padY + 13.65, rz);
+    unit.add(r);
+  }
+  for (const gx of [-6.5, 26.5]) {
+    const leg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 12.6, 0.28),
+      mats.structuralSteel
+    );
+    leg.position.set(gx, padY + 6.3, -54.3);
+    unit.add(leg);
+    const legBack = leg.clone();
+    legBack.position.set(gx, padY + 6.3, -57.7);
+    unit.add(legBack);
+  }
+  const reactorLadder = createSafetyLadder(mats, 12.8, true);
+  reactorLadder.position.set(-7.1, padY, -54.2);
+  unit.add(reactorLadder);
+
+  // Hydrogen pump skids along south aisle
+  for (const px of [16, 20, 24, 28]) {
+    const p = createCentrifugalPumpSkid(mats);
+    p.position.set(px, padY, -19.5);
+    p.rotation.y = Math.PI / 2;
+    unit.add(p);
+  }
+  const isoValve = createValveAssembly(mats, 0.26, mats.pipeFireRed);
+  isoValve.position.set(14, padY + 5.8, -30);
+  unit.add(isoValve);
 
   // Inter-reactor overhead transfer loops
   for (let i = 0; i < reactorXs.length - 1; i++) {
@@ -160,6 +197,24 @@ export function buildHydroReformerUnit(mats: RefineryMaterials): THREE.Group {
     motor.position.set(cx - 2.6, 1.2, 0);
     shedGroup.add(motor);
   }
+
+  shedGroup.add(createContactAoDecal(mats, shedW * 0.65, shedD * 0.72, 0.015));
+
+  // Ridge vent monitor along corrugated roof peak
+  const ridgeVent = new THREE.Mesh(
+    new THREE.BoxGeometry(shedW * 0.72, 0.68, 1.3),
+    mats.structuralDark
+  );
+  ridgeVent.position.set(0, shedH + 1.55, 0);
+  shedGroup.add(ridgeVent);
+
+  // Warm interior work lighting under compressor bay canopy
+  const bayLight = new THREE.Mesh(
+    new THREE.BoxGeometry(shedW * 0.65, 0.14, 0.5),
+    mats.floodLamp
+  );
+  bayLight.position.set(0, shedH - 0.15, 0);
+  shedGroup.add(bayLight);
 
   shedGroup.position.set(4, padY, -28);
   unit.add(shedGroup);

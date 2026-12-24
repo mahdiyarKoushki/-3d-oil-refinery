@@ -560,6 +560,16 @@ export const ENTRANCE_CAMERA = {
   target: [-26, 5.2, 127.5] as [number, number, number],
 };
 
+export const AERIAL_CAMERA = {
+  position: [-14, 245, 198] as [number, number, number],
+  target: [0, 0, 8] as [number, number, number],
+};
+
+export const GROUND_CAMERA = {
+  position: [-156, 3.2, 10.5] as [number, number, number],
+  target: [-45, 8.0, -28] as [number, number, number],
+};
+
 export const TOUR_STOPS: TourStopSpec[] = [
   {
     id: 'tour-entrance',
@@ -662,6 +672,12 @@ export function getCameraPreset(focusId: CameraFocusId): {
   }
   if (focusId === 'entrance') {
     return ENTRANCE_CAMERA;
+  }
+  if (focusId === 'aerial') {
+    return AERIAL_CAMERA;
+  }
+  if (focusId === 'ground') {
+    return GROUND_CAMERA;
   }
   const unit = REFINERY_UNITS[focusId];
   return {
